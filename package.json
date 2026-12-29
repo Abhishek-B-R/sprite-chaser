@@ -1,0 +1,27 @@
+{
+  "name": "sprite-chaser",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc",
+    "setup": "npm ci && npm run build && node dist/src/setup.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "tsc && node --test dist/test/*.test.js",
+    "demo": "tsc && node dist/src/demo.js story",
+    "demo:injection": "tsc && node dist/src/demo.js injection",
+    "start": "node --env-file-if-exists=.env dist/src/server.js",
+    "chase": "node --env-file-if-exists=.env dist/src/cli.js",
+    "signed": "node --env-file-if-exists=.env dist/src/send.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "eslint": "^9.39.5",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0"
+  }
+}
