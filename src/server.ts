@@ -1,7 +1,7 @@
 import { buildAgent } from "./build.js";
 import { loadConfig } from "./config.js";
 import { chaserServer } from "./http.js";
-import { keyScan } from "./page.js";
+import { keyScan, SERVICE_START } from "./page.js";
 import { openDb } from "./store.js";
 
 const config = loadConfig();
@@ -12,7 +12,7 @@ const server = chaserServer({ db, agent, webhookSecret: config.webhookSecret, au
 server.listen(config.port, config.host, () => {
   console.log(`listening on http://${config.host}:${config.port} (email ${info.mail}; model ${info.model})`);
   // Finish anything a crash or a long sleep left behind.
-  agent.tick("service start").catch((error: unknown) => { console.error(error); });
+  agent.tick(SERVICE_START).catch((error: unknown) => { console.error(error); });
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

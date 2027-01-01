@@ -26,7 +26,8 @@ export interface Action {
   recipient: string;
   subject: string;
   body: string;
-  state: "pending" | "sent" | "needs_review";
+  /** refused: the provider answered no, so nothing went out. needs_review: it may have gone out. */
+  state: "pending" | "sent" | "needs_review" | "refused";
   provider_id: string | null;
   created_at: number;
 }
@@ -67,6 +68,8 @@ const MIGRATIONS = [
      id INTEGER PRIMARY KEY, at INTEGER NOT NULL, chase_id TEXT, tool TEXT NOT NULL, source TEXT NOT NULL,
      input TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL, result TEXT NOT NULL);
    CREATE TABLE seen_signatures (sig TEXT PRIMARY KEY, at INTEGER NOT NULL);`,
+  // The refused-webhook cap and the wake summary on the audit page filter on tool and time.
+  `CREATE INDEX audit_tool_at ON audit(tool, at);`,
 ];
 
 export function openDb(path: string): DatabaseSync {

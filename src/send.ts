@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { setTimeout as sleep } from "node:timers/promises";
 import { gatewayMailer } from "./mail.js";
-import { signedPost } from "./sign.js";
+import { retryUntilListening, signedPost } from "./sign.js";
 
 const USAGE = `Usage:
   npm run signed -- wake
@@ -33,18 +32,18 @@ async function main([command, a, b, c]: string[]): Promise<void> {
   const post = (): Promise<Response> => command === "wake"
     ? signedPost(base, "/wake", secret, { at: Date.now() })
     : signedPost(base, "/webhook", secret, { eventId, chaseId: a, from: c || "reply@example.com", text: b });
-  // A scheduled wake can arrive before the service is listening again, so try for a little while.
-  let response: Response | undefined;
-  for (let attempt = 1; !response; attempt++) {
-    try {
-      response = await post();
-    } catch (error) {
-      if (attempt >= 10) throw error;
-      await sleep(2000);
+  const response = await retryUntilListening(post);
+  const text = await response.text();
+  console.log(response.status, text);
+  if (!response.ok) {
+    process.exitCode = 1;
+  } else if (command === "reply" && a) {
+    const status = (JSON.parse(text) as { status?: unknown }).status;
+    if (status === "needs_review" || status === "closed") {
+      console.log(`The reply is stored, but the chase is ${status.replace("_", " ")}, so it was not read yet.`);
+      console.log(`To have it judged: npm run chase -- reopen ${a} && npm run signed -- wake`);
     }
   }
-  console.log(response.status, await response.text());
-  if (!response.ok) process.exitCode = 1;
 }
 
 main(process.argv.slice(2)).catch((error: unknown) => {

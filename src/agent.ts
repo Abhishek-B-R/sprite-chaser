@@ -17,6 +17,13 @@ export interface AgentOptions {
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** A connector that fails this many times in a row on one chase (about a day of hourly wakes) needs a person. */
+export const MAX_MODEL_FAILURES = 24;
+/** An answer that cannot be used is asked again this many times before the chase goes to review. */
+export const MAX_UNUSABLE_RETRIES = 2;
+const UNUSABLE = "the model answer could not be used";
+const FAILED = "the model call did not finish";
+
 /**
  * One tick does all the work that is due and returns, so the Sprite can go back to sleep.
  * Only one process may tick a database: the server (or a demo). The CLI only adds and edits chases.
@@ -63,6 +70,26 @@ export class Agent {
     }
   }
 
+  /**
+   * Model calls on this chase that ended in "retry later", counted back to the last usable answer or the last
+   * time the owner reopened it. With a reason prefix, only those retries count and any other row ends the run.
+   */
+  private failedModelCalls(chaseId: string, reasonPrefix: string | null): number {
+    const rows = all<{ tool: string; decision: string; reason: string }>(
+      this.o.db,
+      "SELECT tool, decision, reason FROM audit WHERE chase_id = ? AND tool IN ('model', 'chase') ORDER BY id DESC LIMIT ?",
+      chaseId,
+      MAX_MODEL_FAILURES + 1,
+    );
+    let n = 0;
+    for (const r of rows) {
+      if (r.tool !== "model" || r.decision !== "retry_later") break;
+      if (reasonPrefix !== null && !r.reason.startsWith(reasonPrefix)) break;
+      n++;
+    }
+    return n;
+  }
+
   private isOpen(chaseId: string): boolean {
     return all(this.o.db, "SELECT 1 FROM chases WHERE id = ? AND status = 'open'", chaseId).length === 1;
   }
@@ -72,6 +99,18 @@ export class Agent {
       this.o.db.prepare("UPDATE actions SET state = 'needs_review' WHERE id = ?").run(action.id);
       this.o.db.prepare("UPDATE chases SET status = 'needs_review' WHERE id = ? AND status = 'open'").run(action.chase_id);
       this.log({ chase_id: action.chase_id, tool: "mail", source: this.o.mailer.source, input: action.idem_key, decision: "needs_review", reason, result: "not sent again; check your provider's log" });
+    });
+  }
+
+  /**
+   * The provider said no (a wrong token, a bad sender), so nothing went out. It does not use up an email or
+   * start the gap, and the deadline is put back, so a reopened chase sends as soon as it is fixed.
+   */
+  private refused(action: Action, detail: string): void {
+    tx(this.o.db, () => {
+      this.o.db.prepare("UPDATE actions SET state = 'refused' WHERE id = ?").run(action.id);
+      this.o.db.prepare("UPDATE chases SET status = 'needs_review', next_due_at = ? WHERE id = ? AND status = 'open'").run(action.created_at, action.chase_id);
+      this.log({ chase_id: action.chase_id, tool: "mail", source: this.o.mailer.source, input: action.idem_key, decision: "needs_review", reason: `the provider refused the send: ${detail}`, result: "nothing was sent; fix the connector, then reopen the chase" });
     });
   }
 
@@ -87,7 +126,7 @@ export class Agent {
       if (error instanceof TransientError) {
         this.log({ chase_id: action.chase_id, tool: "mail", source, input: action.idem_key, decision: "pending", reason: "the send did not finish", result: message(error) });
       } else {
-        this.hold(action, `the provider refused the send: ${message(error)}`);
+        this.refused(action, message(error));
       }
     }
   }
@@ -99,7 +138,9 @@ export class Agent {
     const due = chase.next_due_at <= this.now();
     if (!due && events.length === 0) return;
 
-    const past = all<Action>(db, "SELECT * FROM actions WHERE chase_id = ? ORDER BY id", chase.id);
+    const attempts = all<Action>(db, "SELECT * FROM actions WHERE chase_id = ? ORDER BY id", chase.id);
+    // Emails that went out, or may have. A send the provider refused never left.
+    const past = attempts.filter((a) => a.state !== "refused");
     const setChase = (status: Chase["status"], nextDue: number): void => {
       db.prepare("UPDATE chases SET status = ?, next_due_at = ? WHERE id = ? AND status = 'open'").run(status, nextDue, chase.id);
     };
@@ -131,14 +172,19 @@ export class Agent {
     try {
       decision = parseDecision(await model.decide(input));
     } catch (error) {
-      if (error instanceof TransientError) {
-        this.log({ chase_id: chase.id, tool: "model", source: model.source, input: seen, decision: "retry_later", reason: "the model call did not finish", result: message(error) });
+      const transient = error instanceof TransientError;
+      const streak = this.failedModelCalls(chase.id, transient ? null : UNUSABLE);
+      const limit = transient ? MAX_MODEL_FAILURES - 1 : MAX_UNUSABLE_RETRIES;
+      if (streak < limit) {
+        // Replies stay unread, so the next wake asks again with the same input.
+        const reason = transient ? FAILED : `${UNUSABLE}, asking again at the next wake`;
+        this.log({ chase_id: chase.id, tool: "model", source: model.source, input: seen, decision: "retry_later", reason, result: message(error) });
         return;
       }
       tx(db, () => {
-        markRead();
         setChase("needs_review", chase.next_due_at);
-        this.log({ chase_id: chase.id, tool: "model", source: model.source, input: seen, decision: "needs_review", reason: "the model answer could not be used", result: message(error) });
+        const reason = transient ? `the model call failed ${streak + 1} times in a row; check the model connector` : `${UNUSABLE} ${streak + 1} times in a row`;
+        this.log({ chase_id: chase.id, tool: "model", source: model.source, input: seen, decision: "needs_review", reason, result: `${message(error)}. Replies are kept unread; reopen the chase to try again` });
       });
       return;
     }
@@ -172,7 +218,7 @@ export class Agent {
       if (!this.isOpen(chase.id)) return null;
       markRead();
       setChase("open", this.now() + chase.every_ms);
-      const key = `chase/${chase.id}/send/${past.length + 1}`;
+      const key = `chase/${chase.id}/send/${attempts.length + 1}`;
       db.prepare("INSERT INTO actions (chase_id, idem_key, sender, recipient, subject, body, state, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)")
         .run(chase.id, key, this.o.mailFrom, chase.recipient, decision.subject, decision.body, this.now());
       return all<Action>(db, "SELECT * FROM actions WHERE idem_key = ?", key)[0] as Action;

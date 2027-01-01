@@ -56,6 +56,12 @@ test("send cap and minimum gap", () => {
   assert.deepEqual(rules({}, { sends: 1, lastSendAt: 52 * HOUR }), []);
 });
 
+test("nothing is sent before the deadline, even the first email", () => {
+  const later = { ...chase, next_due_at: 120 * HOUR };
+  assert.deepEqual(checkSend(later, draft(), { now: 100 * HOUR, sends: 0, lastSendAt: null, secrets: [] }).map((v) => v.rule), ["early"]);
+  assert.deepEqual(checkSend(later, draft(), { now: 120 * HOUR, sends: 0, lastSendAt: null, secrets: [] }).map((v) => v.rule), []);
+});
+
 test("subject cannot carry extra headers, and empty drafts are refused", () => {
   assert.deepEqual(rules({ subject: "Hi\r\nBcc: someone" }), ["shape"]);
   assert.deepEqual(rules({ subject: "", body: "" }), ["shape", "shape"]);

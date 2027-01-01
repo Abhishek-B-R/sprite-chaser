@@ -16,3 +16,19 @@ export async function signedPost(base: string, path: string, secret: string, pay
     signal: AbortSignal.timeout(90_000),
   });
 }
+
+/**
+ * A scheduled wake can arrive before the service is listening again, so a refused connection is tried again
+ * for a little while. A timeout is not: the server got the request and is still working on it.
+ */
+export async function retryUntilListening(post: () => Promise<Response>, attempts = 10, pauseMs = 2000): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await post();
+    } catch (error) {
+      const timedOut = error instanceof Error && error.name === "TimeoutError";
+      if (timedOut || attempt >= attempts) throw error;
+      await new Promise((done) => setTimeout(done, pauseMs));
+    }
+  }
+}

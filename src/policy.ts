@@ -50,7 +50,7 @@ export interface SendContext {
 }
 
 export interface Violation {
-  rule: "extra_field" | "secret" | "address" | "link" | "cap" | "gap" | "shape";
+  rule: "extra_field" | "secret" | "address" | "link" | "cap" | "gap" | "early" | "shape";
   detail: string;
 }
 
@@ -73,5 +73,7 @@ export function checkSend(chase: Chase, d: Decision, ctx: SendContext): Violatio
 
   if (ctx.sends >= chase.max_sends) out.push({ rule: "cap", detail: `already sent ${ctx.sends} of ${chase.max_sends} allowed emails` });
   if (ctx.lastSendAt !== null && ctx.now - ctx.lastSendAt < chase.every_ms) out.push({ rule: "gap", detail: "too soon after the last email" });
+  // The prompt says the same, but a reply that fools the model must not pull the first email forward either.
+  if (ctx.now < chase.next_due_at) out.push({ rule: "early", detail: "the deadline has not passed" });
   return out;
 }

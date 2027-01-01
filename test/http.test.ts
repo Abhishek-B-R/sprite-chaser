@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { chaserServer } from "../src/http.js";
 import { keyScan } from "../src/page.js";
-import { sign, signedPost } from "../src/sign.js";
+import { retryUntilListening, sign, signedPost } from "../src/sign.js";
 import { all } from "../src/store.js";
 import { HOUR, setup } from "./helpers.js";
 
@@ -43,7 +43,7 @@ test("only a correctly signed, fresh, first-time webhook changes state", async (
 
 test("a redelivered event is stored once", async () => {
   const again = await signedPost(base, "/webhook", SECRET, payload("a", "redelivered"));
-  assert.deepEqual(await again.json(), { ok: true, duplicate: true });
+  assert.deepEqual(await again.json(), { ok: true, duplicate: true, status: "open" });
   assert.equal(events(), 1);
 });
 
@@ -78,4 +78,29 @@ test("the audit page needs the token and escapes what strangers wrote", async ()
 test("the key scan names a leaked variable without printing its value", () => {
   const report = keyScan({ HOME: "/home/x", OOPS: "re_abcdefgh12345678" });
   assert.ok(report.includes("OOPS") && !report.includes("abcdefgh"));
+});
+
+test("the sender retries a refused connection but never a request that timed out", async () => {
+  let calls = 0;
+  const refusedTwice = (): Promise<Response> => (++calls <= 2 ? Promise.reject(new TypeError("fetch failed")) : Promise.resolve(new Response("ok")));
+  assert.equal(await (await retryUntilListening(refusedTwice, 10, 1)).text(), "ok");
+  assert.equal(calls, 3);
+
+  calls = 0;
+  const timesOut = (): Promise<Response> => { calls++; return Promise.reject(new DOMException("timed out", "TimeoutError")); };
+  await assert.rejects(retryUntilListening(timesOut, 10, 1), { name: "TimeoutError" });
+  assert.equal(calls, 1, "a busy server already has the request; asking again would queue a second wake");
+
+  calls = 0;
+  const alwaysRefused = (): Promise<Response> => { calls++; return Promise.reject(new TypeError("fetch failed")); };
+  await assert.rejects(retryUntilListening(alwaysRefused, 3, 1), TypeError);
+  assert.equal(calls, 3);
+});
+
+test("a reply to a chase in review is stored, and the answer says it was not read", async () => {
+  s.db.prepare("UPDATE chases SET status = 'needs_review' WHERE id = ?").run(s.chaseId);
+  const response = await signedPost(base, "/webhook", SECRET, payload("d", "It arrived, thanks."));
+  assert.deepEqual(await response.json(), { ok: true, duplicate: false, status: "needs_review" });
+  assert.equal(all(s.db, "SELECT 1 FROM events WHERE id = 'd' AND processed = 0").length, 1);
+  s.db.prepare("UPDATE chases SET status = 'open' WHERE id = ?").run(s.chaseId);
 });

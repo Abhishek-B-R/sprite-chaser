@@ -116,7 +116,9 @@ export function chaserServer(o: ServerOptions): Server {
       if (added) addAudit(o.db, { at: Date.now(), chase_id: chaseId, tool: "webhook", source: "local", input: `${from}: ${text}`, decision: "received", reason: "signed reply", result: "stored" });
       // Held open until the work is done, so the Sprite stays awake for it.
       await o.agent.tick("signed /webhook");
-      json(res, 200, { ok: true, duplicate: !added });
+      // Only open chases read replies. Saying where the chase stands tells the sender whether it was judged.
+      const chase = all<{ status: string }>(o.db, "SELECT status FROM chases WHERE id = ?", chaseId)[0];
+      json(res, 200, { ok: true, duplicate: !added, status: chase?.status ?? "unknown" });
       return;
     }
 

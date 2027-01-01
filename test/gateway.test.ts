@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { TransientError } from "../src/errors.js";
 import { gatewayMailer } from "../src/mail.js";
-import { gatewayModel, type ModelInput } from "../src/model.js";
+import { firstJsonObject, gatewayModel, type ModelInput } from "../src/model.js";
 
 // A local server standing in for the Sprites gateway.
 let reply: { status: number; body: string } = { status: 200, body: "{}" };
@@ -43,4 +43,13 @@ test("model JSON inside a code fence is read; a refused connector is retried lat
   assert.deepEqual(await gatewayModel(base, "m").decide(input), { action: "wait" });
   reply = { status: 403, body: "denied" };
   await assert.rejects(gatewayModel(base, "m").decide(input), TransientError);
+});
+
+test("the first JSON object is found among prose, fences and stray braces", () => {
+  const d = { classification: "none", action: "wait", reason: "a } inside a string, and a \\\" quote" };
+  const json = JSON.stringify(d);
+  assert.deepEqual(firstJsonObject(json), d);
+  assert.deepEqual(firstJsonObject(`Sure! ${json} Let me know {if} you need more.`), d);
+  assert.deepEqual(firstJsonObject(`Thinking about {this}... \`\`\`json\n${json}\n\`\`\``), d);
+  for (const bad of ["", "no json here", "{not json}", "[1, 2]", "{\"open\": 1"]) assert.throws(() => firstJsonObject(bad), /no JSON object/);
 });
