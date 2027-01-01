@@ -6,7 +6,6 @@ __pycache__/
 !.env.example
 dist/
 .wrangler/
-.claude/
 .DS_Store
 data/raw/
 *.egg-info/
